@@ -1,0 +1,71 @@
+* --- Auto-Generated Netlist for: {{ title }} ---
+*
+
+* --- 1. SETUP: Parameters and Options ---
+.PARAM R_GAMMA = 10k
+.PARAM R_RHO_GAIN = 1000k
+.PARAM R_O = 10k
+.PARAM C_GAMMA = 100n
+.OPTIONS GMIN=1e-12
+.TRAN {{ time_step }} {{ stop_time }} UIC
+
+* Keep each initial condition on its own line. A single line containing
+* hundreds of parameters may exceed an ngspice parser line limit.
+{% for var in variables %}
+.IC V({{ var }})={{ initial_values[var] }}
+{% endfor %}
+
+{% for var in variables %}
+.MEAS TRAN final_{{ var }} FIND V({{ var }}) AT={{ measure_time }}
+{% endfor %}
+
+{% set constraint_functions = [] %}
+{% set equality_constraints = [] %}
+{% set constraint_matrix = [] %}
+
+* --- 2. SUBCIRCUITS: A simple, stable op-amp for the integrators ---
+.SUBCKT STABLE_OPAMP 1 2 3 4 5
+  B_AMP 10 0 V = {1e6 * (V(1) - V(2))}
+  R_OUT 10 5 1
+.ENDS STABLE_OPAMP
+
+* --- 3. MAIN CIRCUIT: Power, Gradient, and Integrators ---
+V_VCC VCC 0 15V
+V_VEE VEE 0 -15V
+
+{% for var in variables %}
+X_INT{{ loop.index }} 0 sum{{ loop.index }} VCC VEE {{ var }} STABLE_OPAMP
+C_INT{{ loop.index }} {{ var }} sum{{ loop.index }} {C_GAMMA}
+{% endfor %}
+
+* --- Gradient Calculation for the objective function ---
+{% for expr in gradient_expressions %}
+B_GRAD{{ loop.index }} grad{{ loop.index }}_out 0 V = { {{ expr }} }
+R_GRAD{{ loop.index }} grad{{ loop.index }}_out sum{{ loop.index }} {R_GAMMA}
+{% endfor %}
+
+* --- 4. Optional penalty calculation (empty for this demo) ---
+{% for expr in constraint_functions %}
+B_G{{ loop.index }} g{{ loop.index }} 0 V = { {{ expr }} }
+{% endfor %}
+{% for expr in equality_constraints %}
+B_G{{ loop.index + constraint_functions|length }} g{{ loop.index + constraint_functions|length }} 0 V = { {{ expr }} }
+{% endfor %}
+
+{% for expr in constraint_functions %}
+B_P{{ loop.index }} p{{ loop.index }} 0 V = { R_RHO_GAIN * min(0, V(g{{ loop.index }})) }
+{% endfor %}
+{% for expr in equality_constraints %}
+B_P{{ loop.index + constraint_functions|length }} p{{ loop.index + constraint_functions|length }} 0 V = { R_RHO_GAIN * V(g{{ loop.index + constraint_functions|length }}) }
+{% endfor %}
+
+{% for var_idx in range(variables|length) %}
+{%- for constr_idx in range((constraint_functions|length) + (equality_constraints|length)) %}
+{%- if constraint_matrix[constr_idx][var_idx] != '0' %}
+B_V{{var_idx + 1}}C{{constr_idx + 1}} v{{var_idx + 1}}c{{constr_idx + 1}} 0 V = { ({{ constraint_matrix[constr_idx][var_idx] }}) * V(p{{ constr_idx + 1 }}) }
+R_V{{var_idx + 1}}C{{constr_idx + 1}} v{{var_idx + 1}}c{{constr_idx + 1}} sum{{ var_idx + 1 }} {R_O}
+{%- endif %}
+{%- endfor %}
+{% endfor %}
+
+.END
